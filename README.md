@@ -124,3 +124,8 @@ trademarks or logos is subject to and must follow
 [Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks/usage/general).
 Use of Microsoft trademarks or logos in modified versions of this project must not cause confusion or imply Microsoft sponsorship.
 Any use of third-party trademarks or logos are subject to those third-party's policies.
+
+
+doc
+
+https://moaw.dev/workshop/?src=gh%3AAzure-Samples%2Fazure-openai-rag-workshop%2Fdocs%2Fworkshop-qdrant.md&vars=proxy%3Ahttps%3A%2F%2Fopenai-proxy.calmsea-2f5f43b1.swedencentral.azurecontainerapps.io%2Cazpass%3Adfn241017&step=7#testing-our-api
