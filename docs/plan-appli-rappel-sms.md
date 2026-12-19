@@ -4,224 +4,220 @@
 
 ## Résumé et objectifs
 
-Recommandation : une appli **Expo (React Native, TypeScript)** unique pour Android et iOS, authentifiée par un **Personal Access Token** au format GitHub. L’appli **planifie** les SMS auprès d’une passerelle SMS plutôt que de les envoyer depuis la SIM du téléphone. Un MVP est réalisable en **8 à 10 semaines** avec 1 à 2 développeurs.
+Recommandation : une appli **Expo (React Native, TypeScript)** connectée à l’API du partenaire en **OAuth 2.0**. Elle envoie **deux SMS par RDV depuis la SIM du téléphone** : une confirmation le soir de la prise de RDV à 19 h, puis un rappel la veille du RDV à 8 h. L’envoi automatique depuis la SIM n’est possible que sur **Android** : l’appli est installée en APK, hors Play Store. Un MVP est réalisable en **8 à 9 semaines** avec 1 à 2 développeurs.
 
 Périmètre du MVP :
 
-1. L’utilisateur colle ou scanne (QR code) le token fourni par le partenaire.
-2. L’appli lit l’API du partenaire et récupère ses RDV : numéro, date, heure, lieu.
-3. Une file de traitement crée un rappel par RDV, avec planification, reprise sur erreur et sans doublon.
-4. Les SMS partent à l’heure prévue ; l’appli affiche leur statut (planifié, envoyé, échec).
-5. Le statut d’envoi est renvoyé à l’API du partenaire (optionnel mais recommandé).
-
-Hors MVP : réponses des destinataires (confirmation ou annulation par SMS), multi-langue, tableau de bord web.
+1. L’utilisateur se connecte avec le compte fourni par le partenaire (OAuth 2.0).
+2. L’appli lit l’API du partenaire et récupère ses RDV : numéro, date, heure, lieu, type de SMS (confirmation ou rappel).
+3. Une file de traitement planifie chaque SMS à son heure : confirmation à 19 h le jour de la prise de RDV, rappel à 8 h la veille du RDV.
+4. Les SMS partent de la SIM du téléphone ; l’appli affiche leur statut (planifié, envoyé, échec).
 
 ## Technologie recommandée : Expo (React Native)
 
-Expo donne un seul code TypeScript pour Android et iOS, des builds cloud sans Mac (EAS Build) et des mises à jour à chaud (EAS Update). Flutter est une alternative valable ; le natif double le coût pour un gain nul ici.
+Expo donne un seul code TypeScript pour Android et iOS, et produit l’APK Android dans le cloud (EAS Build). L’envoi des SMS passe par un petit module natif en Kotlin, intégré via l’API Expo Modules. Si iOS est définitivement écarté, une appli 100 % Kotlin est aussi un bon choix.
 
-| Critère | Expo / React Native | Flutter | Natif (Kotlin + Swift) |
+| Critère | Expo / React Native | Flutter | Natif Kotlin (Android seul) |
 | --- | --- | --- | --- |
-| Code partagé Android / iOS | \~95 % | \~95 % | 0 % |
-| Langage | TypeScript | Dart | Kotlin + Swift |
-| Build iOS sans Mac | Oui (EAS Build) | Non (Codemagic possible) | Non |
-| Mises à jour sans passer par les stores | Oui (EAS Update) | Non (Shorebird, payant) | Non |
-| Module natif SMS Android si besoin | Expo Module en Kotlin | Plugin Dart + Kotlin | Direct |
-| Vivier de développeurs | Très large (web + mobile) | Large | Deux profils |
-| Coût relatif | 1× | 1× | \~2× |
+| Android et iOS avec un seul code | Oui (\~95 %) | Oui (\~95 %) | Non, Android seul |
+| Langage | TypeScript | Dart | Kotlin |
+| Module natif d’envoi SMS | Expo Module en Kotlin | Plugin Dart + Kotlin | Direct |
+| Génération de l’APK | EAS Build (cloud) | Local ou Codemagic | Local ou CI |
+| Mises à jour sans réinstaller l’APK | Oui (EAS Update) | Non (Shorebird, payant) | Non |
+| Vivier de développeurs | Très large | Large | Large |
+
+### Distribution : une appli installée, pas une appli hébergée
+
+L’appli est installée sur le téléphone ; rien n’est hébergé de notre côté.
+
+- **Android** : un APK signé, produit par EAS Build. Il est installé directement (lien de téléchargement, autoriser les sources inconnues) ou poussé par un MDM sur une flotte de téléphones. Le Play Store public n’est pas possible : Google y refuse la permission d’envoi de SMS (`SEND_SMS`) aux applis qui ne sont pas l’appli SMS par défaut.
+- **iOS** : publication possible (TestFlight ou App Store) pour consulter les RDV, mais iOS ne permet pas l’envoi automatique de SMS (voir plus bas).
+- **Mises à jour** : le code JavaScript se met à jour à distance (EAS Update) ; un changement du module natif demande un nouvel APK.
 
 Briques retenues :
 
-- **Expo SDK** (dernière version stable), **Expo Router** pour la navigation, **TypeScript** strict.
-- **TanStack Query** pour les appels à l’API partenaire (cache, retry, pagination).
-- **expo-secure-store** pour le token (Keychain iOS, Keystore Android).
-- **expo-sqlite** pour la file de traitement locale, avec **Drizzle ORM** pour le schéma et les migrations.
-- **expo-background-task** pour la synchronisation périodique, **expo-notifications** pour alerter en cas d’échec.
-- **expo-camera** pour scanner le token en QR code.
-- **Sentry** pour les erreurs, **EAS Build / Submit** pour la publication sur les stores.
-- Côté serveur (voir plus bas) : un petit relais **Azure Functions** ou équivalent en Node.js / TypeScript, pour garder la clé de la passerelle SMS hors de l’appli.
+- **Expo SDK** (dernière version stable) en *development build*, **Expo Router**, **TypeScript** strict.
+- **expo-auth-session** pour la connexion OAuth 2.0 avec PKCE.
+- **expo-secure-store** pour les jetons (Keystore Android, Keychain iOS).
+- **TanStack Query** pour les appels à l’API partenaire.
+- **expo-sqlite** + **Drizzle ORM** pour la file de traitement locale.
+- **Module natif Kotlin** : `SmsManager` pour l’envoi, `AlarmManager` (alarmes exactes) pour déclencher les envois à 19 h et 8 h, `WorkManager` pour la synchro périodique.
+- **expo-notifications** pour alerter en cas d’échec, **Sentry** pour les erreurs.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    API["API partenaire<br/>Émet les tokens PAT<br/>GET /v1/appointments<br/>Filtre par utilisateur"]
-    subgraph APP["Appli mobile (Expo)"]
-        TOK["Token PAT<br/>Keychain / Keystore"]
-        SYNC["Synchro des RDV<br/>À l'ouverture + ~1 h"]
-        Q["File SQLite<br/>1 rappel par RDV<br/>Retry et annulation"]
+    API["API partenaire<br/>Serveur OAuth 2.0<br/>GET /v1/appointments<br/>Filtre par utilisateur"]
+    subgraph TEL["Téléphone Android (APK)"]
+        TOK["Jetons OAuth<br/>Keystore Android"]
+        SYNC["Synchro des RDV<br/>WorkManager, ~1 h"]
+        Q["File SQLite<br/>Confirmation : 19 h<br/>Rappel : 8 h la veille"]
+        SMS["Module SMS natif<br/>AlarmManager + SmsManager"]
     end
-    RELAIS["Relais serveur<br/>Vérifie le PAT<br/>Garde la clé SMS"]
-    GW["Passerelle SMS<br/>Envoi planifié (send_at)<br/>Webhooks de statut"]
-    DEST["Destinataires<br/>SMS de rappel à J-1"]
-    API -- RDV --> APP
-    APP -- rappels --> RELAIS
-    RELAIS -- envoi --> GW
-    GW -- statut --> RELAIS
-    GW -- SMS --> DEST
-    RELAIS -- statut des rappels --> API
+    OP["Réseau opérateur<br/>Forfait SMS illimité"]
+    DEST["Destinataires<br/>2 SMS par RDV"]
+    API -- RDV --> TEL
+    SMS -- SIM --> OP
+    OP -- SMS --> DEST
 ```
 
-*Les SMS partent d'une passerelle planifiée, pas du téléphone.*
+*Les SMS partent de la SIM du téléphone Android.*
 
-L’appli lit les RDV avec son token, construit la file de rappels et la transmet au relais. Le relais planifie chaque SMS chez la passerelle, puis renvoie les statuts au partenaire.
+L’appli lit les RDV avec son jeton OAuth et construit la file des SMS. À 19 h et à 8 h, une alarme déclenche le module natif, qui envoie les SMS depuis la SIM du téléphone. Aucun serveur intermédiaire n’est nécessaire.
 
-## Point critique : envoyer des SMS depuis un mobile
+## Point critique : envoyer depuis la SIM du téléphone
 
-iOS interdit à une appli d’envoyer un SMS sans action de l’utilisateur, et Google Play réserve la permission `SEND_SMS` aux applis SMS par défaut. L’envoi automatique depuis la SIM du téléphone n’est donc pas possible sur iOS et très contraint sur Android.
+L’envoi automatique depuis la SIM fonctionne sur Android, pas sur iOS. Le téléphone qui envoie les SMS doit donc être un Android, idéalement dédié à cet usage.
 
-| Option | Android | iOS | Envoi en arrière-plan | Coût | Verdict |
-| --- | --- | --- | --- | --- | --- |
-| A. Passerelle SMS (Brevo, OVHcloud, Octopush, Twilio…) via un relais serveur | Oui | Oui | Oui, planifié côté passerelle | \~0,04 à 0,08 € / SMS en France (approximatif) | Recommandée |
-| B. SIM du téléphone, envoi automatique | Oui, hors Play Store (MDM ou APK) | Impossible | Fiable seulement si l’appli tourne | Forfait SMS illimité | Android interne uniquement |
-| C. SIM du téléphone, envoi assisté | Oui | Oui (fenêtre Messages pré-remplie, un tap par SMS) | Non | Forfait SMS | Secours pour petits volumes |
+|  | Android | iOS |
+| --- | --- | --- |
+| Envoi sans action de l’utilisateur | Oui, avec la permission `SEND_SMS` | Non : fenêtre Messages pré-remplie, un tap par SMS |
+| Envoi à heure fixe (19 h, 8 h) | Oui, alarme exacte (`AlarmManager`) | Non |
+| Distribution | APK hors Play Store, ou MDM | App Store / TestFlight |
+| Usage dans ce projet | Téléphone émetteur | Consultation des RDV uniquement |
 
-Choix proposé : **option A par défaut**, avec une interface `SmsSender` dans le code pour brancher B ou C plus tard sans toucher à la file. La clé de la passerelle ne doit jamais être embarquée dans l’appli : un relais serveur minimal (2 endpoints) la garde et vérifie le token de l’utilisateur.
+Conditions à respecter sur le téléphone Android :
 
-Avec l’option A, l’appli envoie chaque rappel à la passerelle avec une date d’envoi (`send_at`). Le téléphone n’a plus besoin d’être allumé au moment de l’envoi, ce qui contourne les limites d’exécution en arrière-plan d’iOS et d’Android. L’expéditeur peut être un nom (« CABINET », 11 caractères max) plutôt qu’un numéro.
+- **Allumé et couvert par le réseau** à 19 h et à 8 h ; sinon les SMS partent au retour du réseau, en retard.
+- **Appli exclue de l’optimisation de batterie**, sinon certains fabricants (Xiaomi, Huawei, Samsung) bloquent les alarmes.
+- **Permissions** : `SEND_SMS`, `SCHEDULE_EXACT_ALARM` (ou `USE_EXACT_ALARM`), `RECEIVE_BOOT_COMPLETED` pour reposer les alarmes après un redémarrage.
+- **Limite Android** : au-delà d’environ 30 SMS en 30 minutes, Android demande une confirmation manuelle. Sur un téléphone dédié, ce seuil se relève par ADB ; sinon, il faut étaler les envois.
+- **Forfait** : SMS illimités. Les forfaits grand public interdisent souvent l’envoi automatisé ou commercial ; vérifier les conditions de l’opérateur ou prendre une offre professionnelle.
+- **SMS longs** : au-delà de 160 caractères, envoi en plusieurs parties (`sendMultipartTextMessage`).
 
-## Authentification : Personal Access Token à la GitHub
+## Authentification : OAuth 2.0 avec PKCE
 
-Le partenaire génère pour chaque utilisateur un token opaque, préfixé, avec des droits limités et une date d’expiration, comme les `ghp_…` de GitHub. Le serveur ne stocke que son empreinte SHA-256 et filtre chaque requête sur l’utilisateur rattaché.
+L’appli se connecte au serveur d’autorisation du partenaire avec le flux *Authorization Code + PKCE*, la norme pour les applis mobiles. Elle obtient un jeton d’accès court et un jeton de rafraîchissement. L’API ne renvoie que les données de l’utilisateur identifié par le jeton.
 
-### Format du token
+### Ce que fournit le partenaire
 
-```
-rdv_pat_7Fq2kX9mN4pL8sR1tV6wY3zB5cD0eG2hJ4kM_3k9TqZ
-└──┬───┘└─────────── 32 octets aléatoires (base62) ──────────┘└ CRC32 ┘
-  préfixe
-```
+- Un serveur d’autorisation OAuth 2.0 / OpenID Connect : le sien, ou un produit du marché (Keycloak, Auth0, Microsoft Entra ID).
+- Un `client_id` pour l’appli (client public, sans secret) et l’URL de retour `rdvsms://auth`.
+- Un compte par utilisateur (identifiant et mot de passe, ou SSO). C’est ce compte, et non un token à copier, que le partenaire remet à l’utilisateur.
 
-- **Préfixe** `rdv_pat_` : rend le token reconnaissable, et donc détectable s’il fuit (GitHub Secret Scanning, Gitleaks).
-- **Corps** : 32 octets issus d’un générateur cryptographique (256 bits d’entropie).
-- **Somme de contrôle** CRC32 : rejette une faute de frappe sans interroger la base.
+### Déroulé de la connexion
 
-### Cycle de vie
-
-1. L’utilisateur (ou l’admin du partenaire) crée un token dans le portail du partenaire : nom, droits, expiration (90 jours par défaut, 1 an maximum).
-2. Le token est affiché **une seule fois**, en texte et en QR code. Le serveur enregistre `sha256(token)`, l’utilisateur, les droits, l’expiration, la date de dernière utilisation.
-3. Dans l’appli, l’utilisateur colle ou scanne le token. L’appli appelle `GET /v1/me` pour le valider, puis le stocke dans le Keychain (iOS) ou le Keystore (Android) via expo-secure-store.
-4. Chaque appel envoie `Authorization: Bearer rdv_pat_…` en HTTPS. Le serveur hache le token reçu, le retrouve, contrôle expiration et droits, puis limite la requête aux données de cet utilisateur.
-5. Révocation immédiate depuis le portail. Une réponse 401 dans l’appli efface le token local et renvoie vers l’écran de connexion.
-6. Rotation : l’appli prévient 14 jours avant l’expiration ; l’utilisateur colle le nouveau token.
-
-### Droits (scopes)
-
-| Scope | Donne accès à |
-| --- | --- |
-| `appointments:read` | Lire ses RDV (numéro, date, heure, lieu) |
-| `reminders:write` | Signaler le statut d’envoi d’un rappel |
-| `sms:send` | Demander l’envoi de SMS via le relais (option A) |
+1. L’utilisateur appuie sur « Se connecter » ; l’appli ouvre la page de connexion du partenaire dans le navigateur système.
+2. Il saisit ses identifiants et accepte le scope `appointments:read`.
+3. Le partenaire renvoie un code à l’appli, qui l’échange, avec la preuve PKCE, contre :
+   - un **jeton d’accès** (JWT, 15 minutes) ;
+   - un **jeton de rafraîchissement** (rotation à chaque usage, durée 90 jours par exemple).
+4. Les deux jetons sont stockés dans le Keystore Android (expo-secure-store).
+5. Chaque appel envoie `Authorization: Bearer <jeton d'accès>` en HTTPS. L’API vérifie la signature, l’expiration, l’audience et le scope.
+6. Le jeton d’accès est renouvelé automatiquement, y compris lors des synchros en arrière-plan.
+7. Si le jeton de rafraîchissement expire ou est révoqué, l’appli notifie l’utilisateur pour qu’il se reconnecte. Les SMS déjà planifiés partent quand même.
 
 ### Isolation des données
 
-Le filtre par utilisateur est appliqué côté serveur, jamais d’après un paramètre envoyé par l’appli : `WHERE owner_id = :user_id_du_token`. Une base PostgreSQL avec Row-Level Security l’impose même en cas d’oubli dans le code. Un RDV d’un autre utilisateur répond 404, pas 403, pour ne pas révéler son existence.
-
-### Amélioration possible : échange contre un jeton court
-
-Pour limiter l’exposition du token long, l’appli peut l’échanger contre un JWT de 15 minutes (`POST /v1/auth/token`) et n’utiliser que ce JWT pour les appels métier. C’est le principe des GitHub Apps. À prévoir en phase 2 si le partenaire le supporte.
-
-### Pourquoi pas OAuth 2.0 ?
-
-OAuth 2.0 avec PKCE reste la norme si le partenaire a déjà un fournisseur d’identité. Il impose une page de connexion et une gestion des refresh tokens. Le PAT est plus simple à mettre en place, correspond au besoin « token fourni par le partenaire » et peut cohabiter avec OAuth plus tard.
+L’API filtre chaque requête sur l’utilisateur porté par le jeton (`sub`), jamais d’après un paramètre envoyé par l’appli : `WHERE owner_id = :sub`. Une base PostgreSQL avec Row-Level Security l’impose même en cas d’oubli dans le code. Un RDV d’un autre utilisateur répond 404, pas 403.
 
 ## Contrat d’API attendu du partenaire
 
-Trois endpoints suffisent au MVP. Ce contrat est à valider avec le partenaire en phase 0.
+Deux endpoints métier en lecture seule, plus les endpoints OAuth standard. L’appli ne renvoie rien au partenaire. Ce contrat est à valider avec lui en phase 0.
 
 | Méthode et chemin | Rôle | Scope |
 | --- | --- | --- |
-| `GET /v1/me` | Vérifier le token, afficher l’utilisateur et l’expiration | aucun |
-| `GET /v1/appointments?from=&to=&updated_since=&cursor=` | Lister les RDV de l’utilisateur, paginés, avec synchro incrémentale | `appointments:read` |
-| `PUT /v1/appointments/{id}/reminders/{type}` | Enregistrer le statut d’un rappel (idempotent) | `reminders:write` |
+| `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke` | Connexion, renouvellement et révocation des jetons | — |
+| `GET /v1/me` | Afficher l’utilisateur connecté | `openid` |
+| `GET /v1/appointments?from=&to=&updated_since=&cursor=` | Lister les SMS à envoyer pour les RDV de l’utilisateur, paginés, synchro incrémentale | `appointments:read` |
 
-Exemple de RDV renvoyé :
+Exemple d’élément renvoyé :
 
 ```json
 {
   "id": "apt_01JF8K2M",
+  "type": "confirmation",
   "phone": "+33612345678",
   "starts_at": "2027-01-14T09:30:00+01:00",
+  "booked_at": "2027-01-08T15:42:00+01:00",
   "timezone": "Europe/Paris",
   "location": { "name": "Cabinet Dupont", "address": "12 rue de la Paix, 75002 Paris" },
   "status": "confirmed",
-  "updated_at": "2026-12-18T16:02:11Z"
+  "updated_at": "2027-01-08T15:42:00Z"
 }
 ```
 
-Règles : numéros au format international E.164 ; dates en ISO 8601 avec fuseau ; `status = cancelled` pour annuler un rappel déjà planifié ; codes 401 (token invalide), 404 (hors périmètre), 429 (trop de requêtes, avec `Retry-After`).
+Règles : `type` vaut `confirmation` ou `rappel` ; `booked_at` (date de prise du RDV) fixe le jour de la confirmation ; numéros au format E.164 ; dates en ISO 8601 avec fuseau ; `status = cancelled` annule les SMS pas encore partis ; codes 401 (jeton invalide), 404 (hors périmètre), 429 (trop de requêtes, avec `Retry-After`).
 
 ## File de traitement des SMS
 
-La file vit dans une base SQLite locale : un rappel par couple (RDV, type de rappel), clé unique qui empêche tout doublon même après plusieurs synchronisations.
+Deux SMS par RDV : une **confirmation à 19 h le jour de la prise de RDV**, un **rappel à 8 h la veille du RDV**. La file vit dans une base SQLite locale, avec une clé unique (RDV, type) qui empêche tout doublon.
+
+| SMS | Heure d’envoi | Cas particulier |
+| --- | --- | --- |
+| Confirmation | 19 h le jour de `booked_at` | RDV pris après 19 h : envoi immédiat jusqu’à 21 h, sinon le lendemain à 8 h (à valider) |
+| Rappel | 8 h la veille de `starts_at` | RDV pris la veille ou le jour même : rappel supprimé, la confirmation suffit |
 
 | Statut | Signification | Passe à |
 | --- | --- | --- |
-| `PENDING` | Créé à la synchro, pas encore transmis | `SCHEDULED`, `CANCELLED` |
-| `SCHEDULED` | Accepté par la passerelle avec une date d’envoi | `SENT`, `FAILED`, `CANCELLED` |
-| `SENT` | Remis à l’opérateur (accusé de réception si disponible) | `DELIVERED`, `FAILED` |
-| `FAILED` | Erreur ; nouvel essai sauf erreur définitive (numéro invalide) | `PENDING` (retry), `DEAD` |
-| `DEAD` | 3 essais ratés : alerte à l’utilisateur | — |
+| `PENDING` | Créé à la synchro | `SCHEDULED`, `CANCELLED` |
+| `SCHEDULED` | Alarme posée pour l’heure d’envoi | `SENDING`, `CANCELLED` |
+| `SENDING` | Remis à `SmsManager` | `SENT`, `FAILED` |
+| `SENT` | Accusé d’envoi Android ; `DELIVERED` si l’accusé de réception opérateur arrive | `DELIVERED` |
+| `FAILED` | Pas de réseau, numéro invalide… | `SCHEDULED` (nouvel essai), `DEAD` |
+| `DEAD` | 3 essais ratés : notification à l’utilisateur | — |
 | `CANCELLED` | RDV annulé ou déplacé | — |
 
 Règles de traitement :
 
-- **Quand** : rappel à J-1, 18 h, heure locale du RDV (paramétrable : J-2, H-2). Jamais entre 21 h et 8 h, ni pour un RDV déjà passé.
-- **Synchro** : à l’ouverture de l’appli, sur « tirer pour rafraîchir », et en tâche de fond environ toutes les heures (iOS ne garantit pas l’horaire exact).
-- **RDV modifié** (`updated_at` plus récent) : annuler le rappel planifié chez la passerelle, en recréer un avec les nouvelles infos.
-- **Retry** : délai exponentiel 1 min, 5 min, 30 min ; `Idempotency-Key` = id du rappel, pour que la passerelle ignore un second envoi.
-- **Statuts** : récupérés par le relais via les webhooks de la passerelle, puis renvoyés au partenaire avec `PUT /v1/appointments/{id}/reminders/{type}`.
-- **Modèle de SMS** (160 caractères, alphabet GSM-7, sinon le prix double) :
+- **Synchro** : à l’ouverture de l’appli, sur « tirer pour rafraîchir », et toutes les 30 à 60 minutes en arrière-plan (WorkManager), plus une synchro forcée à 18 h 45 et 7 h 45 juste avant les envois.
+- **Envoi** : une alarme exacte réveille l’appli à 19 h et à 8 h ; le module natif envoie les SMS dus, espacés de quelques secondes.
+- **RDV modifié** (`updated_at` plus récent) : SMS non envoyés annulés, puis recréés avec les nouvelles infos.
+- **Retry** : nouvel essai à +5 min, +15 min, +30 min ; jamais après 21 h, ni pour un RDV déjà passé.
+- **Redémarrage** du téléphone : les alarmes sont reposées au démarrage.
+
+Modèles de SMS (160 caractères max, alphabet GSM-7 : é, è, à, ù passent ; ê, â, î, ô font passer le SMS à 70 caractères) :
 
 ```
-Rappel : RDV le jeu. 14/01 à 09h30, Cabinet Dupont, 12 rue de la Paix Paris 2e. Indisponible ? Appelez le 01 23 45 67 89. STOP au 36180
+Confirmation : votre RDV est pris le jeu. 14/01 à 09h30, Cabinet Dupont, 12 rue de la Paix Paris 2e. Indisponible ? Appelez le 01 23 45 67 89
+```
+
+```
+Rappel : RDV demain jeu. 14/01 à 09h30, Cabinet Dupont, 12 rue de la Paix Paris 2e. Indisponible ? Appelez le 01 23 45 67 89
 ```
 
 ## Sécurité et RGPD
 
-Les numéros de téléphone et les RDV sont des données personnelles ; selon l’activité (santé), ils peuvent être sensibles. Le principe : en garder le moins possible, le moins longtemps possible.
+Les numéros de téléphone et les RDV sont des données personnelles ; selon l’activité (santé), ils peuvent être sensibles. Ici, elles ne quittent que le serveur du partenaire et le téléphone : le principe est d’en garder le moins possible, le moins longtemps possible.
 
 - **Transport** : HTTPS uniquement (TLS 1.2+), épinglage du certificat de l’API partenaire en option.
-- **Sur le téléphone** : token dans le Keychain / Keystore ; base SQLite chiffrée (SQLCipher) ; verrouillage de l’appli par biométrie en option.
-- **Purge** : un rappel envoyé est effacé du téléphone après 30 jours ; les RDV passés sont supprimés à chaque synchro.
+- **Téléphone** : code de verrouillage obligatoire, chiffrement Android actif ; jetons dans le Keystore ; base SQLite chiffrée (SQLCipher) ; téléphone dédié géré par MDM de préférence (effacement à distance en cas de perte).
+- **Purge** : un SMS envoyé est effacé de la file après 30 jours ; les RDV passés sont supprimés à chaque synchro. L’appli SMS du téléphone garde aussi une copie des messages envoyés : la vider régulièrement.
 - **Contenu du SMS** : date, heure, lieu, rien sur la nature du RDV (pas de « consultation de cardiologie »).
-- **Relais serveur** : ne stocke pas les numéros, journalise sans données personnelles, limite le débit par token (ex. 60 requêtes / minute).
-- **Base légale** : un rappel de RDV est un message de service, pas de la prospection ; pas de consentement marketing requis, mais information des personnes et lien ou mot-clé STOP recommandés.
-- **Sous-traitance** : contrat RGPD (article 28) avec la passerelle SMS, hébergement des données dans l’UE ; registre des traitements tenu par le partenaire.
-- **Si données de santé** : hébergeur certifié HDS obligatoire pour le relais et la passerelle ; à confirmer en phase 0.
+- **Base légale** : une confirmation ou un rappel de RDV est un message de service, pas de la prospection ; pas de consentement marketing requis, mais information des personnes recommandée.
+- **Si données de santé** : l’API du partenaire doit être hébergée chez un hébergeur certifié HDS ; à confirmer en phase 0.
 - **Appli** : pas de journal contenant des numéros, Sentry configuré pour masquer les données personnelles, revue OWASP MASVS avant mise en production.
 
 ## Plan de réalisation
 
-Six phases en séquence, soit environ 10 semaines jusqu’à la publication sur les stores. Les phases 2 et 3 peuvent se chevaucher avec deux développeurs.
+Six phases, soit environ 9 semaines jusqu’à la diffusion de l’APK. Les phases 2 et 3 peuvent se chevaucher avec deux développeurs.
 
 | Phase | Semaines | Livrables | Critère de fin |
 | --- | --- | --- | --- |
-| 0. Cadrage | S1 | Contrat d’API validé, choix de la passerelle SMS, analyse RGPD / HDS, maquettes des 5 écrans | Contrat signé par le partenaire |
-| 1. Socle | S2 | Projet Expo, CI (EAS Build), écran de saisie / scan du token, `GET /v1/me`, stockage sécurisé | Connexion OK sur un Android et un iPhone réels |
-| 2. Synchro des RDV | S3-S4 | Client API, pagination, synchro incrémentale, base SQLite, liste des RDV | 500 RDV synchronisés sans doublon |
-| 3. Relais + passerelle SMS | S3-S5 | Relais serveur (auth PAT, envoi planifié, webhooks), compte passerelle, expéditeur alphanumérique | SMS réel reçu à l’heure planifiée |
-| 4. File de traitement | S5-S7 | Statuts, retry, annulation / report, tâche de fond, notifications d’échec, retour de statut au partenaire | Tests de bout en bout verts, cas d’annulation inclus |
-| 5. Durcissement | S8-S9 | Chiffrement SQLite, Sentry, tests de charge du relais, revue sécurité MASVS, accessibilité | Zéro anomalie bloquante |
-| 6. Pilote et stores | S10 | TestFlight + test fermé Google Play, pilote avec 2 ou 3 utilisateurs, fiches stores | Publication validée par Apple et Google |
-
-Après le MVP : réponses des destinataires (« 1 pour confirmer, 2 pour annuler ») remontées au partenaire, échange PAT contre JWT court, modèles de SMS par utilisateur, tableau de bord web.
+| 0. Cadrage | S1 | Contrat d’API et OAuth validés, choix du téléphone et du forfait, analyse RGPD / HDS, maquettes des 4 écrans | Contrat signé par le partenaire |
+| 1. Socle et connexion | S2 | Projet Expo, EAS Build (APK), connexion OAuth 2.0 + PKCE, stockage des jetons | Connexion OK sur le téléphone Android cible |
+| 2. Synchro des RDV | S3-S4 | Client API, pagination, synchro incrémentale, base SQLite, liste des RDV et des SMS prévus | 500 RDV synchronisés sans doublon |
+| 3. Module SMS natif | S3-S5 | Module Kotlin : `SmsManager`, accusés d’envoi et de réception, alarmes exactes, reprise après redémarrage | SMS réel reçu à l’heure prévue, téléphone en veille |
+| 4. File de traitement | S5-S7 | Règles 19 h / 8 h, cas particuliers, retry, annulation et report, notifications d’échec | Tests de bout en bout verts, cas d’annulation inclus |
+| 5. Durcissement et pilote | S8-S9 | Chiffrement SQLite, Sentry, revue sécurité MASVS, test de 2 semaines sur le téléphone réel, diffusion de l’APK (lien ou MDM) | Zéro SMS manqué pendant le pilote |
 
 ## Risques et questions ouvertes
 
 | Risque | Impact | Parade |
 | --- | --- | --- |
-| Envoi depuis la SIM refusé par Apple / Google | Appli bloquée à la publication | Option A (passerelle) dès le MVP |
-| Tâches de fond retardées par iOS ou Android | Rappels en retard | Planification côté passerelle (`send_at`) |
-| Fuite d’un token | Accès aux RDV d’un utilisateur | Préfixe détectable, expiration, révocation, droits minimaux |
-| Données de santé | Obligation HDS, coût d’hébergement | Qualifier en phase 0 |
-| API partenaire sans `updated_since` | Synchro lente, doublons | L’exiger dans le contrat d’API |
+| Téléphone éteint, sans réseau ou perdu | SMS en retard ou non envoyés | Téléphone dédié sur secteur, alerte si aucune synchro depuis 2 h, téléphone de secours |
+| Optimisation de batterie du fabricant | Alarmes de 19 h / 8 h ignorées | Exclusion de l’optimisation, modèle de téléphone validé en pilote |
+| Plafond Android de \~30 SMS en 30 min | Envois bloqués en attente de confirmation | Seuil relevé par ADB sur le téléphone dédié, ou envois étalés |
+| Conditions du forfait opérateur | Ligne suspendue pour usage automatisé | Offre professionnelle, volume vérifié en phase 0 |
+| Jeton de rafraîchissement expiré | Plus de synchro, nouveaux RDV non traités | Notification de reconnexion, durée de vie adaptée |
+| Données de santé | Obligation HDS côté partenaire | Qualifier en phase 0 |
 
-Questions à trancher avec le partenaire :
+Questions à trancher :
 
-- [ ] Volume attendu : combien de SMS par jour et par utilisateur ?
+- [ ] Volume attendu : combien de SMS par jour au pic de 19 h et de 8 h ?
+- [ ] Un seul téléphone émetteur, ou un par utilisateur ?
+- [ ] Faut-il une version iOS, même sans envoi automatique ?
+- [ ] Le partenaire dispose-t-il déjà d’un serveur OAuth 2.0 / OpenID Connect ?
+- [ ] RDV pris après 19 h : confirmation immédiate jusqu’à 21 h, ou le lendemain matin ?
 - [ ] Les RDV concernent-ils la santé (HDS) ?
-- [ ] Le partenaire peut-il générer des tokens au format proposé, avec scopes et expiration ?
-- [ ] Qui paie les SMS : l’utilisateur, le partenaire, nous ?
-- [ ] Faut-il plusieurs rappels par RDV (J-2 et H-2) ?
-- [ ] Le relais serveur peut-il être hébergé chez le partenaire, ou est-ce à nous ?
