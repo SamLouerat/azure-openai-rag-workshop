@@ -4,7 +4,7 @@
 
 ## Résumé et objectifs
 
-Recommandation : une appli **Expo (React Native, TypeScript)** connectée à l’API du partenaire en **OAuth 2.0**. Elle envoie **deux SMS par RDV depuis la SIM du téléphone** : une confirmation le soir de la prise de RDV à 19 h, puis un rappel la veille du RDV à 8 h. L’envoi automatique depuis la SIM n’est possible que sur **Android** : l’appli est installée en APK, hors Play Store. Un MVP est réalisable en **8 à 9 semaines** avec 1 à 2 développeurs.
+Recommandation : une appli **Expo (React Native, TypeScript)** connectée à l’API du partenaire en **OAuth 2.0**. Elle envoie **deux SMS par RDV depuis la SIM du téléphone** : une confirmation le soir de la prise de RDV à 19 h, puis un rappel la veille du RDV à 8 h. Sur **Android**, l’appli envoie elle-même les SMS (APK hors Play Store) ; sur iPhone, un raccourci de l’app Raccourcis d’Apple les envoie à heure fixe. Un MVP est réalisable en **9 à 10 semaines** avec 1 à 2 développeurs.
 
 Périmètre du MVP :
 
@@ -15,7 +15,7 @@ Périmètre du MVP :
 
 ## Technologie recommandée : Expo (React Native)
 
-Expo donne un seul code TypeScript pour Android et iOS, et produit l’APK Android dans le cloud (EAS Build). L’envoi des SMS passe par un petit module natif en Kotlin, intégré via l’API Expo Modules. Si iOS est définitivement écarté, une appli 100 % Kotlin est aussi un bon choix.
+Expo donne un seul code TypeScript pour Android et iOS, et produit l’APK Android dans le cloud (EAS Build). L’envoi des SMS passe par deux petits modules natifs intégrés via l’API Expo Modules : Kotlin sur Android, Swift (actions Raccourcis) sur iOS.
 
 | Critère | Expo / React Native | Flutter | Natif Kotlin (Android seul) |
 | --- | --- | --- | --- |
@@ -31,7 +31,7 @@ Expo donne un seul code TypeScript pour Android et iOS, et produit l’APK Andro
 L’appli est installée sur le téléphone ; rien n’est hébergé de notre côté.
 
 - **Android** : un APK signé, produit par EAS Build. Il est installé directement (lien de téléchargement, autoriser les sources inconnues) ou poussé par un MDM sur une flotte de téléphones. Le Play Store public n’est pas possible : Google y refuse la permission d’envoi de SMS (`SEND_SMS`) aux applis qui ne sont pas l’appli SMS par défaut.
-- **iOS** : publication possible (TestFlight ou App Store) pour consulter les RDV, mais iOS ne permet pas l’envoi automatique de SMS (voir plus bas).
+- **iOS** : appli publiée via TestFlight ou l’App Store (ou Apple Business Manager pour une diffusion privée). L’envoi des SMS passe par un raccourci de l’app Raccourcis, installé une fois par l’utilisateur (voir plus bas).
 - **Mises à jour** : le code JavaScript se met à jour à distance (EAS Update) ; un changement du module natif demande un nouvel APK.
 
 Briques retenues :
@@ -42,6 +42,7 @@ Briques retenues :
 - **TanStack Query** pour les appels à l’API partenaire.
 - **expo-sqlite** + **Drizzle ORM** pour la file de traitement locale.
 - **Module natif Kotlin** : `SmsManager` pour l’envoi, `AlarmManager` (alarmes exactes) pour déclencher les envois à 19 h et 8 h, `WorkManager` pour la synchro périodique.
+- **Module natif Swift** : actions Raccourcis (App Intents) « Obtenir les SMS à envoyer » et « Marquer comme envoyés », utilisées par le raccourci iOS.
 - **expo-notifications** pour alerter en cas d’échec, **Sentry** pour les erreurs.
 
 ## Architecture
@@ -49,11 +50,11 @@ Briques retenues :
 ```mermaid
 flowchart LR
     API["API partenaire<br/>Serveur OAuth 2.0<br/>GET /v1/appointments<br/>Filtre par utilisateur"]
-    subgraph TEL["Téléphone Android (APK)"]
-        TOK["Jetons OAuth<br/>Keystore Android"]
-        SYNC["Synchro des RDV<br/>WorkManager, ~1 h"]
+    subgraph TEL["Téléphone (Android ou iPhone)"]
+        TOK["Jetons OAuth<br/>Keystore / Keychain"]
+        SYNC["Synchro des RDV<br/>En arrière-plan, ~1 h"]
         Q["File SQLite<br/>Confirmation : 19 h<br/>Rappel : 8 h la veille"]
-        SMS["Module SMS natif<br/>AlarmManager + SmsManager"]
+        SMS["Envoi des SMS<br/>Android : SmsManager<br/>iPhone : app Raccourcis"]
     end
     OP["Réseau opérateur<br/>Forfait SMS illimité"]
     DEST["Destinataires<br/>2 SMS par RDV"]
@@ -62,29 +63,48 @@ flowchart LR
     OP -- SMS --> DEST
 ```
 
-*Les SMS partent de la SIM du téléphone Android.*
+*Les SMS partent de la SIM du téléphone, Android ou iPhone.*
 
-L’appli lit les RDV avec son jeton OAuth et construit la file des SMS. À 19 h et à 8 h, une alarme déclenche le module natif, qui envoie les SMS depuis la SIM du téléphone. Aucun serveur intermédiaire n’est nécessaire.
+L’appli lit les RDV avec son jeton OAuth et construit la file des SMS. À 19 h et à 8 h, l’envoi se déclenche : une alarme et le module natif sur Android, une automatisation Raccourcis sur iPhone. Les SMS partent de la SIM du téléphone ; aucun serveur intermédiaire n’est nécessaire.
 
 ## Point critique : envoyer depuis la SIM du téléphone
 
-L’envoi automatique depuis la SIM fonctionne sur Android, pas sur iOS. Le téléphone qui envoie les SMS doit donc être un Android, idéalement dédié à cet usage.
+L’envoi automatique depuis la SIM fonctionne sur Android et sur iPhone, par deux chemins différents. Sur Android, l’appli envoie elle-même les SMS. Sur iPhone, une appli ne peut pas envoyer de SMS seule, mais l’app **Raccourcis** d’Apple le peut, déclenchée à heure fixe par une automatisation : c’est la méthode du raccourci « SMS auto ».
 
-|  | Android | iOS |
+|  | Android | iPhone |
 | --- | --- | --- |
-| Envoi sans action de l’utilisateur | Oui, avec la permission `SEND_SMS` | Non : fenêtre Messages pré-remplie, un tap par SMS |
-| Envoi à heure fixe (19 h, 8 h) | Oui, alarme exacte (`AlarmManager`) | Non |
-| Distribution | APK hors Play Store, ou MDM | App Store / TestFlight |
-| Usage dans ce projet | Téléphone émetteur | Consultation des RDV uniquement |
+| Qui envoie | L’appli, via `SmsManager` (permission `SEND_SMS`) | L’app Raccourcis, action « Envoyer un message » |
+| Déclenchement à 19 h et 8 h | Alarme exacte (`AlarmManager`) | Automatisation « Heure de la journée », réglée sur « Exécuter immédiatement » |
+| Liste des SMS à envoyer | File SQLite de l’appli | Action Raccourcis fournie par l’appli (App Intent) « Obtenir les SMS à envoyer » |
+| Statut d’envoi | Envoyé et remis (accusés Android) | Pas d’accusé : l’appli note « envoyé » quand le raccourci le lui signale |
+| Installation | APK hors Play Store, ou MDM | App Store ou TestFlight, puis raccourci installé une fois par lien iCloud et automatisations créées à la main |
 
-Conditions à respecter sur le téléphone Android :
+Le raccourci passe par une action de l’appli plutôt que d’appeler l’API lui-même (« Obtenir le contenu de l’URL ») : le jeton OAuth expire au bout de 15 minutes et un raccourci ne sait pas le renouveler. L’appli garde les jetons, synchronise les RDV et fournit au raccourci une liste prête à envoyer (numéro, texte).
 
-- **Allumé et couvert par le réseau** à 19 h et à 8 h ; sinon les SMS partent au retour du réseau, en retard.
+Déroulé du raccourci iOS :
+
+1. L’automatisation de 19 h (et celle de 8 h) lance le raccourci « SMS auto ».
+2. L’action de l’appli « Obtenir les SMS à envoyer » renvoie la liste (numéro, texte).
+3. Pour chaque élément : « Envoyer un message » au numéro, puis attendre 4 secondes.
+4. L’action de l’appli « Marquer comme envoyés » met la file à jour.
+
+Conditions communes aux deux systèmes :
+
+- **Allumé et couvert par le réseau** à 19 h et à 8 h ; sinon les SMS partent en retard ou pas du tout.
+- **Forfait** : SMS illimités. Les forfaits grand public interdisent souvent l’envoi automatisé ou commercial ; vérifier les conditions de l’opérateur ou prendre une offre professionnelle.
+
+Points propres à Android :
+
 - **Appli exclue de l’optimisation de batterie**, sinon certains fabricants (Xiaomi, Huawei, Samsung) bloquent les alarmes.
 - **Permissions** : `SEND_SMS`, `SCHEDULE_EXACT_ALARM` (ou `USE_EXACT_ALARM`), `RECEIVE_BOOT_COMPLETED` pour reposer les alarmes après un redémarrage.
 - **Limite Android** : au-delà d’environ 30 SMS en 30 minutes, Android demande une confirmation manuelle. Sur un téléphone dédié, ce seuil se relève par ADB ; sinon, il faut étaler les envois.
-- **Forfait** : SMS illimités. Les forfaits grand public interdisent souvent l’envoi automatisé ou commercial ; vérifier les conditions de l’opérateur ou prendre une offre professionnelle.
 - **SMS longs** : au-delà de 160 caractères, envoi en plusieurs parties (`sendMultipartTextMessage`).
+
+Points propres à l’iPhone :
+
+- **Une notification** s’affiche à chaque exécution de l’automatisation.
+- **iMessage** : vers un destinataire équipé d’un iPhone, le message part en iMessage (par Internet) plutôt qu’en SMS.
+- **À valider en pilote** : l’exécution téléphone verrouillé et sur de gros volumes. Une mise à jour d’iOS peut changer les règles des automatisations.
 
 ## Authentification : OAuth 2.0 avec PKCE
 
@@ -162,7 +182,7 @@ Deux SMS par RDV : une **confirmation à 19 h le jour de la prise de RDV**, un *
 Règles de traitement :
 
 - **Synchro** : à l’ouverture de l’appli, sur « tirer pour rafraîchir », et toutes les 30 à 60 minutes en arrière-plan (WorkManager), plus une synchro forcée à 18 h 45 et 7 h 45 juste avant les envois.
-- **Envoi** : une alarme exacte réveille l’appli à 19 h et à 8 h ; le module natif envoie les SMS dus, espacés de quelques secondes.
+- **Envoi** : sur Android, une alarme exacte réveille l’appli à 19 h et à 8 h et le module natif envoie les SMS dus, espacés de quelques secondes ; sur iPhone, l’automatisation Raccourcis fait de même, avec 4 secondes entre deux messages.
 - **RDV modifié** (`updated_at` plus récent) : SMS non envoyés annulés, puis recréés avec les nouvelles infos.
 - **Retry** : nouvel essai à +5 min, +15 min, +30 min ; jamais après 21 h, ni pour un RDV déjà passé.
 - **Redémarrage** du téléphone : les alarmes sont reposées au démarrage.
@@ -191,16 +211,16 @@ Les numéros de téléphone et les RDV sont des données personnelles ; selon l�
 
 ## Plan de réalisation
 
-Six phases, soit environ 9 semaines jusqu’à la diffusion de l’APK. Les phases 2 et 3 peuvent se chevaucher avec deux développeurs.
+Six phases, soit environ 10 semaines jusqu’à la diffusion de l’appli. Les phases 2 et 3 peuvent se chevaucher avec deux développeurs.
 
 | Phase | Semaines | Livrables | Critère de fin |
 | --- | --- | --- | --- |
 | 0. Cadrage | S1 | Contrat d’API et OAuth validés, choix du téléphone et du forfait, analyse RGPD / HDS, maquettes des 4 écrans | Contrat signé par le partenaire |
-| 1. Socle et connexion | S2 | Projet Expo, EAS Build (APK), connexion OAuth 2.0 + PKCE, stockage des jetons | Connexion OK sur le téléphone Android cible |
+| 1. Socle et connexion | S2 | Projet Expo, EAS Build (APK et build iOS), connexion OAuth 2.0 + PKCE, stockage des jetons | Connexion OK sur un Android et un iPhone réels |
 | 2. Synchro des RDV | S3-S4 | Client API, pagination, synchro incrémentale, base SQLite, liste des RDV et des SMS prévus | 500 RDV synchronisés sans doublon |
-| 3. Module SMS natif | S3-S5 | Module Kotlin : `SmsManager`, accusés d’envoi et de réception, alarmes exactes, reprise après redémarrage | SMS réel reçu à l’heure prévue, téléphone en veille |
-| 4. File de traitement | S5-S7 | Règles 19 h / 8 h, cas particuliers, retry, annulation et report, notifications d’échec | Tests de bout en bout verts, cas d’annulation inclus |
-| 5. Durcissement et pilote | S8-S9 | Chiffrement SQLite, Sentry, revue sécurité MASVS, test de 2 semaines sur le téléphone réel, diffusion de l’APK (lien ou MDM) | Zéro SMS manqué pendant le pilote |
+| 3. Envoi des SMS (Android et iPhone) | S3-S6 | Module Kotlin : `SmsManager`, accusés d’envoi et de réception, alarmes exactes, reprise après redémarrage. iOS : actions Raccourcis (App Intents), raccourci « SMS auto » partagé par lien iCloud, guide de création des automatisations | SMS réel reçu à l’heure prévue, téléphone en veille, sur Android et sur iPhone |
+| 4. File de traitement | S6-S8 | Règles 19 h / 8 h, cas particuliers, retry, annulation et report, notifications d’échec | Tests de bout en bout verts, cas d’annulation inclus |
+| 5. Durcissement et pilote | S9-S10 | Chiffrement SQLite, Sentry, revue sécurité MASVS, test de 2 semaines sur un Android et un iPhone réels, diffusion de l’APK (lien ou MDM) et de l’appli iOS | Zéro SMS manqué pendant le pilote |
 
 ## Risques et questions ouvertes
 
@@ -209,6 +229,7 @@ Six phases, soit environ 9 semaines jusqu’à la diffusion de l’APK. Les phas
 | Téléphone éteint, sans réseau ou perdu | SMS en retard ou non envoyés | Téléphone dédié sur secteur, alerte si aucune synchro depuis 2 h, téléphone de secours |
 | Optimisation de batterie du fabricant | Alarmes de 19 h / 8 h ignorées | Exclusion de l’optimisation, modèle de téléphone validé en pilote |
 | Plafond Android de \~30 SMS en 30 min | Envois bloqués en attente de confirmation | Seuil relevé par ADB sur le téléphone dédié, ou envois étalés |
+| Raccourci iOS (app Raccourcis) | Pas d’accusé de réception, iMessage vers les iPhone, règles modifiables par une mise à jour d’iOS | Pilote sur la version d’iOS cible, nouveau test après chaque mise à jour majeure, Android en secours |
 | Conditions du forfait opérateur | Ligne suspendue pour usage automatisé | Offre professionnelle, volume vérifié en phase 0 |
 | Jeton de rafraîchissement expiré | Plus de synchro, nouveaux RDV non traités | Notification de reconnexion, durée de vie adaptée |
 | Données de santé | Obligation HDS côté partenaire | Qualifier en phase 0 |
@@ -217,7 +238,7 @@ Questions à trancher :
 
 - [ ] Volume attendu : combien de SMS par jour au pic de 19 h et de 8 h ?
 - [ ] Un seul téléphone émetteur, ou un par utilisateur ?
-- [ ] Faut-il une version iOS, même sans envoi automatique ?
+- [ ] Téléphone émetteur : Android, iPhone, ou au choix de chaque utilisateur ?
 - [ ] Le partenaire dispose-t-il déjà d’un serveur OAuth 2.0 / OpenID Connect ?
 - [ ] RDV pris après 19 h : confirmation immédiate jusqu’à 21 h, ou le lendemain matin ?
 - [ ] Les RDV concernent-ils la santé (HDS) ?
