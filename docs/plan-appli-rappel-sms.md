@@ -97,7 +97,7 @@ Points propres à Android :
 
 - **Appli exclue de l’optimisation de batterie**, sinon certains fabricants (Xiaomi, Huawei, Samsung) bloquent les alarmes.
 - **Permissions** : `SEND_SMS`, `SCHEDULE_EXACT_ALARM` (ou `USE_EXACT_ALARM`), `RECEIVE_BOOT_COMPLETED` pour reposer les alarmes après un redémarrage.
-- **Limite Android** : au-delà d’environ 30 SMS en 30 minutes, Android demande une confirmation manuelle. Sur un téléphone dédié, ce seuil se relève par ADB ; sinon, il faut étaler les envois.
+- **Limite Android** : au-delà de 30 SMS par minute, Android affiche une demande de confirmation (l’appli SMS par défaut en est exemptée). Avec 4 secondes entre deux SMS (15 par minute), la limite n’est jamais atteinte ; sur un téléphone dédié, le seuil se relève aussi par ADB.
 - **SMS longs** : au-delà de 160 caractères, envoi en plusieurs parties (`sendMultipartTextMessage`).
 
 Points propres à l’iPhone :
@@ -228,7 +228,7 @@ Six phases, soit environ 10 semaines jusqu’à la diffusion de l’appli. Les p
 | --- | --- | --- |
 | Téléphone éteint, sans réseau ou perdu | SMS en retard ou non envoyés | Téléphone dédié sur secteur, alerte si aucune synchro depuis 2 h, téléphone de secours |
 | Optimisation de batterie du fabricant | Alarmes de 19 h / 8 h ignorées | Exclusion de l’optimisation, modèle de téléphone validé en pilote |
-| Plafond Android de \~30 SMS en 30 min | Envois bloqués en attente de confirmation | Seuil relevé par ADB sur le téléphone dédié, ou envois étalés |
+| Plafond Android de 30 SMS par minute | Envois bloqués en attente de confirmation | Envois espacés de 4 secondes (15 par minute) ; seuil relevable par ADB |
 | Raccourci iOS (app Raccourcis) | Pas d’accusé de réception, iMessage vers les iPhone, règles modifiables par une mise à jour d’iOS | Pilote sur la version d’iOS cible, nouveau test après chaque mise à jour majeure, Android en secours |
 | Conditions du forfait opérateur | Ligne suspendue pour usage automatisé | Offre professionnelle, volume vérifié en phase 0 |
 | Jeton de rafraîchissement expiré | Plus de synchro, nouveaux RDV non traités | Notification de reconnexion, durée de vie adaptée |
